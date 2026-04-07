@@ -5,8 +5,8 @@ use std::iter::Peekable;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourcePosition {
-    line: usize,
-    column: usize,
+    pub line: usize,
+    pub column: usize,
 }
 
 impl SourcePosition {
@@ -27,7 +27,8 @@ pub enum TokenKind {
     ModuleIdentifier(String),
     And,
     Or,
-    Punctuator(char),
+    OpeningParenthesis,
+    ClosingParenthesis,
     Plus,
     Minus,
     DoubleMinus,
@@ -36,8 +37,8 @@ pub enum TokenKind {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Token {
-    token_kind: TokenKind,
-    position: SourcePosition,
+    pub token_kind: TokenKind,
+    pub position: SourcePosition,
 }
 
 impl Token {
@@ -128,14 +129,22 @@ impl<'a> Lexer<'a> {
                     '+' => {
                         return Ok(Token::new(TokenKind::Plus, position));
                     },
+                    '(' => {
+                        return Ok(Token::new(TokenKind::OpeningParenthesis, position));
+                    },
+                    ')' => {
+                        return Ok(Token::new(TokenKind::ClosingParenthesis, position));
+                    }
                     // Parse a KO identifier
                     letter => {
                         let mut token: String = String::new();
-                        token.push(char_pos.1); 
+                        token.push(letter); 
                         while let Some(next_letter) = self.chars.peek() {
                             if next_letter.1.is_alphanumeric() || next_letter.1 == '_' {
                                 token.push(next_letter.1);
                                 self.next();
+                            } else {
+                                break;
                             }
                         }
                         return Ok(Token::new(TokenKind::ModuleIdentifier(token), position));
