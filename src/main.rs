@@ -1,35 +1,43 @@
 use std::collections::HashSet;
+use std::fs::File;
+use std::io::{self, BufRead, Write};
+use std::path::Path;
+
+use clap::Parser;
 
 mod module;
+mod cli;
 
-fn main() {
-    let module_definition = "-(K01,K02)".to_string();
-    let ko_set = HashSet::new();
-    let result = module::evaluate::match_kegg_module(&ko_set, &module_definition);
-    assert!(result);
-//     let module_definition = "(K01647,K05942,K01659) (K01681,K27802,K01682) (K00031,K00030)
-// ((K00164+K00658,K01616)+K00382,K00174+K00175-K00177-K00176)
-// (K01902+K01903,K01899+K01900,K18118)
-// (K00234+K00235+K00236+(K00237,K25801),K00239+K00240+K00241-(K00242,K18859,K18860),K00244+K00245+K00246-K00247)
-// (K01676,K01679,K01677+K01678)
-// (K00026,K00025,K00024,K00116)".to_string();
-//     let ko_list: Vec<String> = vec![
-//         "K01647".to_string(),
-//         "K27802".to_string(),
-//         "K00030".to_string(),
-//         "K00164".to_string(),
-//         "K00658".to_string(),
-//         "K00382".to_string(),
-//         "K01902".to_string(),
-//         "K01903".to_string(),
-//         "K00239".to_string(),
-//         "K00240".to_string(),
-//         "K00241".to_string(),
-//         "K01679".to_string(),
-//         "K00024".to_string()
-//     ];
-//     let ko_set = module::evaluate::hashset_string(&ko_list);
-//     let result = module::evaluate::match_kegg_module(&ko_set, &module_definition);
-//     assert!(result);
+// The output is wrapped in a Result to allow matching on errors.
+// Returns an Iterator to the Reader of the lines of the file.
+fn read_lines<P>(filename: P) -> io::Result<io::Lines<io::BufReader<File>>>
+where P: AsRef<Path>, {
+    let file = File::open(filename)?;
+    Ok(io::BufReader::new(file).lines())
+}
 
+
+fn main() -> std::io::Result<()> {
+    let args = cli::Cli::parse();
+    // Read the set of KEGG orthology KO identifiers
+    let mut ko_set: HashSet<String> = HashSet::new(); 
+    if let Ok(lines) = read_lines(args.ko_list) {
+        // Consumes the iterator, returns an (Optional) String
+        for line in lines.map_while(Result::ok) {
+            ko_set.insert(line);
+        }
+    }
+    let output_filename = args.output;
+    let mut output_file: File = File::create(output_filename)?;
+    if let Ok(lines) = read_lines(args.ko_definitions) {
+        for line in lines.map_while(Result::ok) {
+            let mut parts = line.split("\t");
+            let module_identifier = parts.next().expect("Expect a module identifier").to_string();
+            let module_definition = parts.next().expect("Expect a module definition").to_string();
+            if module::evaluate::match_kegg_module(&ko_set, &module_definition) {
+                writeln!(output_file, "{}", module_identifier)?;
+            }
+        }
+    }
+    Ok(())
 }

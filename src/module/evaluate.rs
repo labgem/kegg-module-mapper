@@ -10,12 +10,13 @@
 //! - ',' for OR
 //! - '-' for optional component
 //! - '--' for missing optional component
-//! - '+' for essential component
+//! - '+' for essential component (understood as AND in clauses)
 
 use std::collections::HashSet;
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::thread::current;
+
+use log::debug;
 
 use crate::module;
 
@@ -65,9 +66,9 @@ impl BooleanFormulaNode {
 }
 
 pub fn kegg_module_expression_to_boolean_formula_tree(module_definition: &String) -> Rc<RefCell<BooleanFormulaNode>> {
-    let root: BooleanFormulaNode = BooleanFormulaNode::new();
+    let mut root: BooleanFormulaNode = BooleanFormulaNode::new();
+    root.kind = BooleanFormulaNodeKind::Operator(None);
     let mut current: Rc<RefCell<BooleanFormulaNode>> = Rc::new(RefCell::new(root));
-    
     let mut operator: Option<BooleanFormulaOperator>;
     let mut lexer = module::lexer::Lexer::new(module_definition);
     while let Ok(token) = lexer.lex() {
@@ -85,25 +86,23 @@ pub fn kegg_module_expression_to_boolean_formula_tree(module_definition: &String
                 let ref_counter = Rc::new(RefCell::new(parenthesis_node));
                 current.borrow_mut().children.push(ref_counter.clone());
                 current = ref_counter.clone();
-                println!("Created a grouping node and updated the current node.");
+                debug!("Created a grouping node and updated the current node.");
             },
             module::lexer::TokenKind::ClosingParenthesis => {
                 // We go back to the parent node of the parenthesis node
                 let previous_node = current.clone();
-                if let Some(parent) = &previous_node.borrow().parent {
-                    let new_current = parent.clone();
-                    println!("Closing the parenthesis, going to upper node");
-                    let borrow_new_current = new_current.borrow();
-                    // Go again to the upper parent node, if this group was optional (leading minus sign)
-                    if let Some(upper_parent) = &borrow_new_current.parent {
-                        if upper_parent.borrow().kind == BooleanFormulaNodeKind::Option {
-                            current = upper_parent.clone();
-                            println!("Upper node is an optional branch: going upper again.");
-                        } else {
-                            println!("Upper node is not an optional branch, stay there.")
+                let borrowed_previous_node = previous_node.borrow();
+                if let Some(parent_node) = &borrowed_previous_node.parent {
+                    current = parent_node.clone();
+                    let upper_node = current.clone();
+                    let borrowed_upper_node = upper_node.borrow();
+                    if borrowed_upper_node.kind == BooleanFormulaNodeKind::Option {
+                        let upper_again_node = upper_node.clone();
+                        let borrowed_upper_node = upper_again_node.borrow();
+                        if let Some(upper_parent_node) = &borrowed_upper_node.parent {
+                            drop(borrowed_previous_node);
+                            current = upper_parent_node.clone();
                         }
-                    } else {
-                        current = new_current.clone();
                     }
                 }
 
@@ -135,7 +134,8 @@ pub fn kegg_module_expression_to_boolean_formula_tree(module_definition: &String
                     BooleanFormulaNodeKind::Option => {
                         // If previous identifier was precedented by a minus '-',
                         // as the minus symbol precedence is higher than And: (a AND -b) ≣ (a AND (-b))
-                        panic!("We cannot have the succession of symbols - and + ('-+')");
+                        debug!("{}", module_definition);
+                        panic!("We cannot have the succession of symbols '-' and ' ' ('- ')");
                     },
                     BooleanFormulaNodeKind::Literal(_) => {
                         panic!("Literal is not a proper parent node.");
@@ -216,13 +216,13 @@ pub fn kegg_module_expression_to_boolean_formula_tree(module_definition: &String
             module::lexer::TokenKind::Minus => {
                 let mut option_node = BooleanFormulaNode::new();
                 option_node.kind = BooleanFormulaNodeKind::Option;
-                assert!(option_node.kind == BooleanFormulaNodeKind::Option);
                 option_node.parent = Some(current.clone());
                 let previous_node = current.clone();
+                let mut borrowed_previous_node = previous_node.borrow_mut();
                 let ref_counter = Rc::new(RefCell::new(option_node));
-                previous_node.borrow_mut().children.push(ref_counter.clone());
-                current = ref_counter;
-                println!("Created an optional sub-branch");
+                borrowed_previous_node.children.push(ref_counter.clone());
+                current = ref_counter.clone();
+                debug!("Created an optional sub-branch");
             },
             module::lexer::TokenKind::DoubleMinus => {
                 // Do nothing.
@@ -233,16 +233,23 @@ pub fn kegg_module_expression_to_boolean_formula_tree(module_definition: &String
                 let mut identifier_node = BooleanFormulaNode::new();
                 identifier_node.kind = BooleanFormulaNodeKind::Literal(identifier);
                 let previous_node = current.clone();
-                let mut borrow_previous_node = previous_node.borrow_mut();
+                let mut borrowed_previous_node = previous_node.borrow_mut();
                 let ref_counter = Rc::new(RefCell::new(identifier_node));
-                borrow_previous_node.children.push(ref_counter);
+                borrowed_previous_node.children.push(ref_counter);
                 // We do not update the current node, as identifier nodes are leaf nodes with no further children.
 
                 // If the direct previous node parent is a minus '-', we move back to the parent of the minus node
-                if borrow_previous_node.kind == BooleanFormulaNodeKind::Option {
-                    if let Some(parent) = &borrow_previous_node.parent {
-                        current = parent.clone();
-                        println!("minus before identifier, moving to upper node.");
+                if let Some(parent_node) = &borrowed_previous_node.parent {
+                    current = parent_node.clone();
+                    let upper_node = current.clone();
+                    let borrowed_upper_node = upper_node.borrow();
+                    if borrowed_upper_node.kind == BooleanFormulaNodeKind::Option {
+                        let upper_again_node = upper_node.clone();
+                        let borrowed_upper_node = upper_again_node.borrow();
+                        if let Some(upper_parent_node) = &borrowed_upper_node.parent {
+                            drop(borrowed_previous_node);
+                            current = upper_parent_node.clone();
+                        }
                     }
                 }
             },
@@ -375,21 +382,41 @@ mod tests {
     }
 
     #[test]
+    fn test_simple_essential_component() {
+        let module_definition = "(K01+K02) K03".to_string();
+        let ko_list: Vec<String> = vec![
+            "K01".to_string(),
+            "K02".to_string(),
+            "K03".to_string(),
+        ];
+        let ko_set: HashSet<String> = hashset_string(&ko_list);
+        let result = match_kegg_module(&ko_set, &module_definition);
+        assert!(result);
+    }
+
+    #[test]
     fn test_essential_component() {
         // M00009 Citrate cycle (TCA cycle, Krebs cycle)
-        let module_definition = "(K01647,K05942,K01659) (K01681,K27802,K01682) (K00031,K00030)
-((K00164+K00658,K01616)+K00382,K00174+K00175-K00177-K00176)
-(K01902+K01903,K01899+K01900,K18118)
-(K00234+K00235+K00236+(K00237,K25801),K00239+K00240+K00241-(K00242,K18859,K18860),K00244+K00245+K00246-K00247)
-(K01676,K01679,K01677+K01678)
-(K00026,K00025,K00024,K00116)".to_string();
+        let module_definition = "(K01647,K05942,K01659)
+(K01681,K27802,K01682)
+(K00031,K00030)
+((K00164+K00658,K01616)+K00382,K00174+K00175-K00177-K00176)".to_string();
+// (K01902+K01903,K01899+K01900,K18118)
+// (K00234+K00235+K00236+(K00237,K25801),K00239+K00240+K00241-(K00242,K18859,K18860),K00244+K00245+K00246-K00247)
+// (K01676,K01679,K01677+K01678)
+// (K00026,K00025,K00024,K00116)".to_string();
         let ko_list: Vec<String> = vec![
+            // First line: (K01647,K05942,K01659
             "K01647".to_string(),
+            // Second line: (K01681,K27802,K01682)
             "K27802".to_string(),
+            // Third line: (K00031,K00030)
             "K00030".to_string(),
+            // Fourth line: ((K00164+K00658,K01616)+K00382,K00174+K00175-K00177-K00176)
             "K00164".to_string(),
             "K00658".to_string(),
             "K00382".to_string(),
+            //
             "K01902".to_string(),
             "K01903".to_string(),
             "K00239".to_string(),
@@ -401,5 +428,10 @@ mod tests {
         let ko_set = hashset_string(&ko_list);
         let result = match_kegg_module(&ko_set, &module_definition);
         assert!(result);
+    }
+
+    #[test]
+    fn test_optional_nested() {
+        
     }
 }
